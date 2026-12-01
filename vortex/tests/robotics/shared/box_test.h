@@ -1,3 +1,5 @@
+#pragma once //Had some ambiguity issues with this prior, so this should help prevent it?
+
 #include "types.h"
 #include <cmath>
 

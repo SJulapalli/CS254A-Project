@@ -1,5 +1,5 @@
-#ifndef _COMMON_H_
-#define _COMMON_H_
+#ifndef _TYPES_H_
+#define _TYPES_H_
 
 #include <stdint.h>
 
