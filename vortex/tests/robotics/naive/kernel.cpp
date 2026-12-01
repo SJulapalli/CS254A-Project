@@ -112,7 +112,7 @@ __kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
             const obb_t& link = obbs[pose * L + k];
             r.cdq_count++;
             // Looping over each obstacle
-            for (uint32_t o = 0; o < num_obstacles; ++o) {
+            for (uint32_t o = 0; o < num_obstacles && !r.collided; ++o) {
                 r.box_tests++;
                 if (obb_vs_aabb(link, obstacles[o])) {
                     r.collided = 1;

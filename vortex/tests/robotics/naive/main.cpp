@@ -179,7 +179,7 @@ std::vector<result_t> check_cpu() {
                 const obb_t& link = obbs[pose * L + k];
                 r.cdq_count++;
                 // Looping over each obstacle
-                for (uint32_t o = 0; o < header.num_obstacles; ++o) {
+                for (uint32_t o = 0; o < header.num_obstacles && !r.collided; ++o) {
                     r.box_tests++;
                     if (obb_vs_aabb(link, obstacles[o])) {
                         r.collided = 1;

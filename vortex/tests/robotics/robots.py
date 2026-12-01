@@ -244,6 +244,14 @@ class URDFRobot(Robot):
         joint_pre = [trans(*xyz) @ rot_z(rpy[2]) @ rot_y(rpy[1]) @ rot_x(rpy[0]) for xyz, rpy in config["joints"]]
         joint_post = [np.eye(4)] * len(joint_pre) # All I's since URDF doesn't use the post matrix.
         
+        link_box_min = np.asarray(config["link_box_min"], dtype=np.float64)
+        link_box_max = np.asarray(config["link_box_max"], dtype=np.float64)
+        self.box_frames = np.asarray(config["box_frames"])
+        self.box_center = (link_box_min + link_box_max) / 2
+        self.box_half_center = (link_box_max - link_box_min) / 2 + config["box_pad"]
+        self.num_links = len(self.box_frames)
+        
+        
         super().__init__(
                 name=config["name"],
                 low=config["low"],
@@ -258,7 +266,21 @@ class URDFRobot(Robot):
                 min_segment=config.get("min_segment", 1e-6),
                 skip_base=config.get("skip_base", False)
             )
-    
+        
+    # overriding cuz we'll be using the link specific boxes for better OBB accuracy.
+    def _link_obbs(self, joint_angles):
+        frames = self._link_frames(joint_angles)[:, self.box_frames]
+        frame_rotation = frames[..., :3, :3]
+        frame_position = frames[..., :3, 3]
+        
+        local_center = self.box_center[..., np.newaxis]
+        rotated = (frame_rotation @ local_center)[..., 0]
+        centers = rotated + frame_position
+        
+        # Links store in cols, so we need to swap to rows for the obbs
+        axes = frame_rotation.swapaxes(-1, -2)
+        half_extents = np.broadcast_to(self.box_half_center, centers.shape).copy()
+        return centers, axes, half_extents
 
 PANDA_CFG = {
     "name": "panda",
@@ -300,7 +322,10 @@ KUKA_CFG = {
     # "low": -np.deg2rad([170, 120, 170, 120, 170, 120, 175]),
     "low":  [-2.967, -2.094, -2.967, -2.094, -2.967, -2.094, -3.054],
     "high": [ 2.967,  2.094,  2.967,  2.094,  2.967,  2.094,  3.054],
-    "box_pad": 0.002,
+    "link_box_min": [[-0.0855049416422844, -0.11557453125715256, -0.010000093840062618], [-0.08514843881130219, -0.08565718680620193, -0.06819815933704376], [-0.06803156435489655, -0.06800864636898041, -0.010000086389482021], [-0.06807593256235123, -0.06789788603782654, -0.06807132065296173], [-0.06798762083053589, -0.06801830977201462, -0.010000146925449371], [-0.06606574356555939, -0.08647175133228302, -0.0707000344991684], [-0.05206048861145973, -0.05166416987776756, -0.009905403479933739]],
+    "link_box_max": [[0.08555944263935089, 0.0854974165558815, 0.287945419549942], [0.08561552315950394, 0.20450235903263092, 0.13212230801582336], [0.0680357962846756, 0.11463946104049683, 0.28332066535949707], [0.06805437803268433, 0.18450194597244263, 0.1144976019859314], [0.06822867691516876, 0.09893329441547394, 0.2670353353023529], [0.06625520437955856, 0.08090127259492874, 0.06698396801948547], [0.05200065299868584, 0.05196908488869667, 0.045021478086709976]],
+    "box_frames": [1, 2, 3, 4, 5, 6, 7],
+    "box_pad": 0.005,
     "tool": [trans(0, 0, 0.045)],
     "skip_base": True,
     "link_radius": 0.135,
