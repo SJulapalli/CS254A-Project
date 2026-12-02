@@ -1,4 +1,5 @@
-#pragma once //Had some ambiguity issues with this prior, so this should help prevent it?
+#ifndef _BOX_TEST_H_
+#define _BOX_TEST_H_
 
 #include "types.h"
 #include <cmath>
@@ -98,3 +99,5 @@ static inline bool check_link(const obb_t& link, const aabb_t* obstacles, uint32
 
     return hit;
 }
+
+#endif
