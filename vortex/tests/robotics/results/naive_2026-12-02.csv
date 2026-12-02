@@ -1,0 +1,3 @@
+problem,kernel,status,cycles,instrs,motions,poses,obstacles,cdq,box_tests,misses,extras,cores,warps,threads
+2000,naive,PASSED,116567,33678,56,72,3,376,1128,0,2,1,4,4
+2001,naive,PASSED,2183425,647568,315,2206,9,1812,15395,0,73,1,4,4

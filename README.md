@@ -1,7 +1,7 @@
 # Robot Collision Detection on Vortex
 
 CS254A (Fall 2026) project. We reproduce the collision prediction idea from
-Shah et al., ISCA 2024, on the Vortex RISC-V GPU, using real collision checks
+Shah et al., ISCA 2024, on the Vortex RISC-V GPU (v3.0.2), using real collision checks
 from a KUKA iiwa arm planned with BIT*.
 
 ## KUKA collision data for Vortex
@@ -88,7 +88,7 @@ repeats the start). gen_data.py reorders them to start, in between, end, and
 drops the repeat.
 
 For each pose it turns the 7 joint angles into 7 oriented boxes, one per link,
-using the KUKA model in vortex/tests/robotics/robots.py.
+using the KUKA model in vortex/tests/robotics/robots.py. The KUKA model uses per-link box shapes, equivalent URDF robots must also utilize per-link boxes for accuracy. A small degree of padding is added to each link's OBB, which makes each link slightly larger in the tests than the PyBullet collision mesh.
 
 It also saves PyBullet's collision result for each link, flipped to
 1 = collides, 0 = free (the opposite of the log files).

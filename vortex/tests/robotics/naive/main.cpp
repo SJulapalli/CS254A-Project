@@ -210,6 +210,11 @@ int main(int argc, char** argv) {
     li.grid_dim[0] = grid[0];
     li.block_dim[0] = block[0];    
 
+    uint64_t cores, warps, threads;
+    CHECK(vx_device_query(dev, VX_CAPS_NUM_CORES,   &cores));
+    CHECK(vx_device_query(dev, VX_CAPS_NUM_WARPS,   &warps));
+    CHECK(vx_device_query(dev, VX_CAPS_NUM_THREADS, &threads));
+
     // Run kernel, copy results back, and wait
     vx_event_h launch_ev = nullptr, read_ev = nullptr;
     CHECK(vx_enqueue_launch(q, &li, 0, nullptr, &launch_ev));
@@ -236,13 +241,11 @@ int main(int argc, char** argv) {
         total_cdq       += actual[m].cdq_count;
         total_box_tests += actual[m].box_tests;
     }
-    std::printf("TOTALS: cdq=%lu box_tests=%lu\n",
-                (unsigned long)total_cdq, (unsigned long)total_box_tests);
-
     // Check GPU results against PyBullet labels
     // Only reports error if PyBullet says collided but GPU says free.
     uint32_t L = header.links_per_pose;
     uint32_t extras = 0;
+    uint32_t misses = 0;
     for (uint32_t i = 0; i < num_motions; ++i) {
         const motion_t& motion = motions[i];
         bool pybullet_collided = false;
@@ -252,6 +255,7 @@ int main(int argc, char** argv) {
         // error
         if (pybullet_collided && !actual[i].collided) {
             std::printf("*** motion %u: pybullet collided, box free\n", i);
+            misses++;
             ++errors;
         }
         // not error, warning
@@ -259,6 +263,9 @@ int main(int argc, char** argv) {
             ++extras;
         }
     }
+
+std::printf("RESULT: motions=%u poses=%u obstacles=%u cdq=%lu box_tests=%lu misses=%u extras=%u cores=%lu warps=%lu threads=%lu\n",
+            header.num_motions, header.num_poses, header.num_obstacles, (unsigned long)total_cdq, (unsigned long)total_box_tests, misses, extras, (unsigned long)cores, (unsigned long)warps, (unsigned long)threads);
 
     // Free GPU resources
     vx_event_release(read_ev);
@@ -280,7 +287,7 @@ int main(int argc, char** argv) {
 
     if (errors) {
         std::cout << "Found " << errors << " errors!\nFAILED!" << std::endl;
-        return errors;
+        return 1;
     }
 
     std::cout << "PASSED!" << std::endl;
