@@ -27,8 +27,10 @@ SETUP_CMD="mkdir -p build && cd build && ../configure --tooldir=/opt \
 docker_run() {
     # MAKEFLAGS: compile in parallel (emulated x86 is slow).
     # ccache volume: keeps the compiler cache across container runs.
+    # TZ: US Pacific time (the image has no zoneinfo, so use a POSIX rule string).
     docker run --rm --platform linux/amd64 \
         -e MAKEFLAGS="-j$(docker info --format "{{.NCPU}}" 2>/dev/null || echo 4)" \
+        -e TZ="PST8PDT,M3.2.0,M11.1.0" \
         -e CCACHE_DIR=/ccache -v "$CCACHE_VOL:/ccache" \
         -v "$SRC:$MOUNT" \
         -v "$PROJ_DIR:/work/project" \

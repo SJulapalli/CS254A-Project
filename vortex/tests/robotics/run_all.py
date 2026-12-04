@@ -7,9 +7,9 @@ import os
 import re
 import subprocess
 import argparse
-import datetime
+from datetime import datetime
 
-KERNELS = ["naive", "predict", "csp", "csp_predict"]
+KERNELS = ["naive", "predict", "csp", "csp_predict", "rt_unmod"]
 
 ap = argparse.ArgumentParser()
 
@@ -36,7 +36,7 @@ os.makedirs(os.path.join(HERE, "results"), exist_ok=True)
 if args.out:
     csv_path = args.out
 else:
-    csv_path = os.path.join(HERE, "results", f"{args.kernel}_{datetime.date.today().isoformat()}.csv")
+    csv_path = os.path.join(HERE, "results", f"{args.kernel}_{datetime.today().strftime('%Y-%m-%d_%H%M%S')}.csv")
 
 FIELDS = ["problem", "kernel", "status", "cycles", "instrs", "motions", "poses",
             "obstacles", "cdq", "box_tests", "misses", "extras", "cores", "warps",
@@ -70,11 +70,15 @@ def run_kernel(kernel, csv_path):
             f.flush()
             
             print(f"{pid}: {status} cycles={row['cycles']} cdq={result.get('cdq', '?')} misses={result.get('misses', '?')} extras={result.get('extras', '?')}", flush=True)
+            
+            # Printing out the last couple of lines if the status is failed, should help identify why a given run failed (especially if it's a compiler error).
+            if status == "FAILED":
+                print("\n".join((subproc.stdout + subproc.stderr).splitlines()[-5:]))
 
         print(f"saved {csv_path}")
 
 def default_path(kernel):
-    return os.path.join(HERE, "results", f"{kernel}_{datetime.date.today().isoformat()}.csv")
+    return os.path.join(HERE, "results", f"{kernel}_{datetime.today().strftime('%Y-%m-%d_%H%M%S')}.csv")
 
 if args.kernel == "all":
     if args.out:
