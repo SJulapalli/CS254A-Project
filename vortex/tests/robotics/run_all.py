@@ -18,6 +18,7 @@ ap.add_argument("kernel", nargs="?", default="naive", choices=KERNELS + ["all"])
 ap.add_argument("--first", type=int, default=2000)
 ap.add_argument("--last", type=int, default=2199)
 ap.add_argument("--out", default=None)  # CSV path, no default value set for now but something like result/kernel_date.csv could work, maybe something else.
+ap.add_argument("--data", default="test_data")
 
 args = ap.parse_args()
 
@@ -33,11 +34,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, "..", "..", "build")
 os.makedirs(os.path.join(HERE, "results"), exist_ok=True)
 
-if args.out:
-    csv_path = args.out
-else:
-    csv_path = os.path.join(HERE, "results", f"{args.kernel}_{datetime.today().strftime('%Y-%m-%d_%H%M%S')}.csv")
-
 FIELDS = ["problem", "kernel", "status", "cycles", "instrs", "motions", "poses",
             "obstacles", "cdq", "box_tests", "misses", "extras", "cores", "warps",
             "threads"]
@@ -51,7 +47,7 @@ def run_kernel(kernel, csv_path):
         w.writeheader()
 
         for pid in range(args.first, args.last + 1):
-            data = os.path.join(HERE, "test_data", f"data_{pid}.bin")
+            data = os.path.join(HERE, args.data, f"data_{pid}.bin")
             if not os.path.exists(data):
                 continue
             
