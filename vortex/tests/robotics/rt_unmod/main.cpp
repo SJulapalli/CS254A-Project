@@ -6,45 +6,129 @@
 #include <algorithm>
 
 namespace {
-float radius = 0;
-
 std::vector<uint8_t> scene;
+std::vector<rt_proc_box_t> grown; //For check_cpu, needs the boxes grown from the obstacle data since they aren't in the scene anymore
+float radius = 0;
+uint32_t leaf_count = 0;
+static const rt_proc_box_t EMPTY_BOX = {{ INFINITY,  INFINITY,  INFINITY},
+                                        {-INFINITY, -INFINITY, -INFINITY}};
+
+
+// Merges box a and b into a single bounding box.
+static rt_proc_box_t merge(const rt_proc_box_t& a, const rt_proc_box_t& b) {
+    rt_proc_box_t out;
+
+    for (uint32_t dim = 0; dim < 3; dim++) {
+        out.min[dim] = std::min(a.min[dim], b.min[dim]);
+        out.max[dim] = std::max(a.max[dim], b.max[dim]);
+    }
+
+    return out;
+}
+
+// Quantizes the child node.
+static void quantize(rt_bvh4_node_t* node, const rt_proc_box_t& bounds, const rt_proc_box_t* child_bounds, uint32_t n) {
+    float origin_f;
+    double origin, extent, step, quant_low, quant_high;
+    int exp;
+
+    for (uint32_t dim = 0; dim < 3; dim++) {
+        origin_f = bounds.min[dim] - RT_QUANT_PAD;
+        origin = origin_f;
+        extent = ((double) bounds.max[dim] + RT_QUANT_PAD) - origin;
+        exp = (int) std::ceil(std::log2(extent / 253.0));
+        step = std::ldexp(1.0, exp);
+
+        node->origin[dim] = origin_f;
+        node->exp[dim] = (int8_t) exp;
+
+        for (uint32_t child = 0; child < n; child++) {
+            quant_low = std::floor(((double) child_bounds[child].min[dim] - RT_QUANT_PAD - origin) / step);
+            quant_high = std::ceil (((double) child_bounds[child].max[dim] + RT_QUANT_PAD - origin) / step);
+            
+            node->qmin[child][dim] = (uint8_t) std::min(std::max(quant_low, 0.0), 255.0);
+            node->qmax[child][dim] = (uint8_t) std::min(std::max(quant_high, 0.0), 255.0);
+        }
+    }
+}
+
+// Builds a node from the given information
+// Covers obstacles [first, first + count), and returns the child word the parent stores. Sets bounds to the union of the range's grown boxes.
+static uint32_t build_node(uint32_t first, uint32_t count, rt_proc_box_t& bounds) {
+    uint32_t offset = scene.size();
+    bounds = EMPTY_BOX;
+
+    if (count <= LEAF_SIZE) {
+        scene.resize(offset + sizeof(rt_leaf_header_t) + sizeof(rt_proc_box_t) * count);
+        
+        rt_leaf_header_t*  leaf_header;
+        rt_proc_box_t*  proc_box;
+        leaf_header = reinterpret_cast<rt_leaf_header_t*>(scene.data() + offset);
+        proc_box = reinterpret_cast<rt_proc_box_t*>(scene.data() + offset + sizeof(rt_leaf_header_t));
+
+        leaf_header->kind_count = RTU_BVH_KIND_LEAF_PROC | (count << RTU_BVH_COUNT_SHIFT);
+        leaf_header->prim_base = first;
+
+        for (uint32_t i = 0; i < count; i++) {
+            proc_box[i] = grown[first + i];
+            bounds = merge(bounds, grown[first + i]);
+        }
+        
+        leaf_count++;
+        return offset | RTU_BVH_CHILD_LEAF_FLAG; // Leaf flag gets stored in bit 31.
+    }
+
+    scene.resize(offset + sizeof(rt_bvh4_node_t));
+    
+    uint32_t chunk = ((count + 3) / 4); // replicates ceil functionality without making count a float.
+    uint32_t n = 0;
+    uint32_t words[4] = {0, 0, 0, 0};
+    rt_proc_box_t child_bounds[4];
+
+    // Build children and get current node's bounds. Also updates bounds
+    for (uint32_t start = 0; start < count; start += chunk) {
+        words[n] = build_node(first + start, std::min(chunk, count - start), child_bounds[n]);
+        bounds = merge(bounds, child_bounds[n]);
+        n++;
+    }
+
+    rt_bvh4_node_t* node = reinterpret_cast<rt_bvh4_node_t*>(scene.data() + offset);
+    node->kind = RTU_BVH_KIND_INTERNAL | (n << RTU_BVH_COUNT_SHIFT);
+    
+    for (uint32_t child = 0; child < n; child++) {
+        node->child_offsets[child] = words[child];
+    }
+
+    // quantizes all the children and updates their data in node.
+    quantize(node, bounds, child_bounds, n);
+    
+    return offset; // no leaf tag needed as it's internal node.
+}
 
 void build_scene() {
     uint32_t num_obstacles = header.num_obstacles;
-    
-    // We're just using a single leaf for now cuz each scene doesn't have many obstacles, will need to update in the future.
-    if (num_obstacles > 255) {
-        std::fprintf(stderr, "leaf has too many obstacles, max is 255");
-        std::exit(1);
-    }
-
-    scene.resize(sizeof(rt_scene_header_t) + sizeof(rt_leaf_header_t) + sizeof(rt_proc_box_t) * num_obstacles);
-
+    uint32_t root;
     rt_scene_header_t* scene_header;
-    rt_leaf_header_t*  leaf_header;
-    rt_proc_box_t*  proc_box;
+    rt_proc_box_t root_bounds;
 
-    scene_header = reinterpret_cast<rt_scene_header_t*>(scene.data());
-    leaf_header = reinterpret_cast<rt_leaf_header_t*>(scene.data() + sizeof(rt_scene_header_t));
-    proc_box = reinterpret_cast<rt_proc_box_t*>(scene.data() + sizeof(rt_scene_header_t) + sizeof(rt_leaf_header_t));
-
-    scene_header->root_offset = sizeof(rt_scene_header_t);
-    scene_header->kind = RTU_SCENE_KIND_BVH4;
-    scene_header->bytes = scene.size();
-    scene_header->leaf_count = 1;
-
-    // leaf_header's geometry_index, flags, prim_base should all be 0, so don't need to set vals.
-
-    // Same uint32 holds both the kind of the leaf and the number of obstacles in the leaf.
-    leaf_header->kind_count = RTU_BVH_KIND_LEAF_PROC | (num_obstacles << RTU_BVH_COUNT_SHIFT);
-
+    scene.resize(sizeof(rt_scene_header_t));
+    grown.resize(num_obstacles);
+    
     for (uint32_t i = 0; i < num_obstacles; i++) {
         for (uint32_t dim = 0; dim < 3; dim++) {
-            proc_box[i].min[dim] = obstacles[i].center[dim] - obstacles[i].half_extent[dim] - radius;
-            proc_box[i].max[dim] = obstacles[i].center[dim] + obstacles[i].half_extent[dim] + radius;
+            grown[i].min[dim] = obstacles[i].center[dim] - obstacles[i].half_extent[dim] - radius;
+            grown[i].max[dim] = obstacles[i].center[dim] + obstacles[i].half_extent[dim] + radius;
         }
     }
+
+    leaf_count = 0;
+    root = build_node(0, num_obstacles, root_bounds);
+
+    scene_header = reinterpret_cast<rt_scene_header_t*>(scene.data());
+    scene_header->root_offset = root & RTU_BVH_CHILD_OFFSET_MASK;
+    scene_header->kind = RTU_SCENE_KIND_BVH4;
+    scene_header->bytes = scene.size();
+    scene_header->leaf_count = leaf_count;
 }
 
 // CPU version of the kernel: one result per question.
@@ -53,7 +137,6 @@ std::vector<result_t> check_cpu() {
     std::vector<result_t> out(header.num_motions);
     uint32_t L = header.links_per_pose;
     uint32_t num_obstacles = header.num_obstacles;
-    rt_proc_box_t* proc_box = reinterpret_cast<rt_proc_box_t*>(scene.data() + sizeof(rt_scene_header_t) + sizeof(rt_leaf_header_t));
     bool hit, inside;
     const float* center;
 
@@ -76,9 +159,9 @@ std::vector<result_t> check_cpu() {
 
                 for (uint32_t i = 0; i < num_obstacles && !hit; i++) {
                     // Since the ray moves 1e-6f in the x-direction, we need to account for it in the test. Otherwise might have a minor divergence every now and then.
-                    inside = proc_box[i].min[0] - center[0] <= RT_TMAX && center[0] <= proc_box[i].max[0]
-                          && proc_box[i].min[1] <= center[1] && center[1] <= proc_box[i].max[1]
-                          && proc_box[i].min[2] <= center[2] && center[2] <= proc_box[i].max[2];
+                    inside = grown[i].min[0] - center[0] < RT_TMAX && center[0] <= grown[i].max[0]
+                          && grown[i].min[1] <= center[1] && center[1] <= grown[i].max[1]
+                          && grown[i].min[2] <= center[2] && center[2] <= grown[i].max[2];
                     
                     if (inside) {
                         r.box_tests++;

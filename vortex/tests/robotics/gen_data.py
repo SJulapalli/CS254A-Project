@@ -3,17 +3,85 @@ import pickle
 from pathlib import Path
 from robots import Robot, ROBOTS
 import os
+import argparse
 
 OBB_DT = np.dtype([("center", "<f4", 3), ("half_extent", "<f4", 3), ("axis", "<f4", (3, 3))])
 AABB_DT = np.dtype([("center", "<f4", 3), ("half_extent", "<f4", 3)])
 MOTION_DT = np.dtype([("first_pose", "<u4"), ("num_poses", "<u4")])
 HEADER_DT = np.dtype([("seed", "<u4"), ("num_motions", "<u4"), ("num_poses", "<u4"), ("links_per_pose", "<u4"), ("num_obstacles", "<u4"), ("obb_size", "<u4"), ("aabb_size", "<u4")])
 
+ap = argparse.ArgumentParser()
+ap.add_argument("--voxel", type=float, default=0.0) # voxel side in metres, setting it to 0 makes it use the og obstacle boxes
+args = ap.parse_args()
+
+# Voxelizes the inputted obstacles based on their locations and the voxel size.
+def voxelize(obstacle_centers, obstacle_half_extents, voxel_size):
+    centers = np.asarray(obstacle_centers, dtype=np.float64)
+    half_extents = np.asarray(obstacle_half_extents, dtype=np.float64)
+    
+    # Obtain obstale corners
+    low, high = centers - half_extents, centers + half_extents
+    
+    # collect voxel cells for each obstacle
+    cells = []
+    piece_lo = []
+    piece_hi = []
+    for i in range(len(centers)):
+        # Obstacles overlap voxels within the below ranges across the three axes
+        idx_low = np.floor(low[i] / voxel_size).astype(np.int64)
+        idx_high = np.ceil(high[i] / voxel_size).astype(np.int64)
+        
+        # converts the voxel ranges into a meshgrid, then flattens them into a contiguous array of all voxels hit by the obstacle
+        gx, gy, gz = np.meshgrid(np.arange(idx_low[0], idx_high[0]),
+                                 np.arange(idx_low[1], idx_high[1]),
+                                 np.arange(idx_low[2], idx_high[2]), indexing="ij")
+
+        cell = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
+        
+        lo = np.maximum(cell * voxel_size, low[i])
+        hi = np.minimum((cell + 1) * voxel_size, high[i])
+        
+        piece_lo.append(lo)
+        piece_hi.append(hi)
+        cells.append(cell)
+
+    all_cells = np.concatenate(cells)
+    all_lo = np.concatenate(piece_lo)
+    all_hi = np.concatenate(piece_hi)
+    
+    # remove duplicate cells
+    idx, inverse = np.unique(all_cells, axis = 0, return_inverse=True)
+    
+    # merging cells that touch the same indices
+    merged_lo = np.full((len(idx), 3),  np.inf)
+    merged_hi = np.full((len(idx), 3), -np.inf)
+    
+    np.minimum.at(merged_lo, inverse, all_lo)
+    np.maximum.at(merged_hi, inverse, all_hi)
+    
+    # sorting the indices using a Morton code, goal is to get the voxels into octants so we can divide them in the BVH tree in the order an octotree would traverse them.
+    unsigned_idx = (idx - idx.min(axis=0)).astype(np.uint64)
+    code = np.zeros(len(unsigned_idx), dtype=np.uint64)
+    nbits = int(unsigned_idx.max()).bit_length()
+    
+    for bit in range(nbits):
+        for axis in range(3):
+            code |= ((unsigned_idx[:, axis] >> np.uint64(bit)) & np.uint64(1)) << np.uint64(3 * bit + axis)
+            
+    order = np.argsort(code, kind="stable")
+    merged_lo = merged_lo[order]
+    merged_hi = merged_hi[order]
+    
+    voxel_centers = (merged_lo + merged_hi) / 2
+    voxel_half_extents = (merged_hi - merged_lo) / 2
+    return voxel_centers, voxel_half_extents
+    
+
 def load_data_from_pid(trace_directory, pid, bot):
     trace_dir = Path(trace_directory)
     
     return load_data(trace_dir / f"link_info_{pid}.pkl", trace_dir / f"obstacles_{pid}.pkl", bot)
-        
+
 # loads the data from the pybullet runs. Technically the kernel spec doesn't require the motion labels, but we might be able to utilize them for comparison later.
 def load_data(link_info_path, obstacles_path, bot: Robot):
     with open(link_info_path, "rb") as f:
@@ -122,11 +190,18 @@ def write_data_to_bin(motion_lengths, centers, axes, half_extents, obstacle_cent
 if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
     trace_dir = here + "/../../../coll_prediction_artifact/trace_generation/bit_planning/logfiles_BIT_link"
+    output_dir = here + "/test_data" if args.voxel == 0 else here + "/test_data_vox" + str(round(args.voxel * 100))   #tags the new dir with the voxel size in cm, not meters so we can remove decimals.
+    os.makedirs(output_dir, exist_ok=True)
+    
     for pid in range(2000, 2200):
         motion_lengths, centers, axes, half_extents, obstacle_centers, obstacle_half_extents, labels = load_data_from_pid(trace_dir, pid, ROBOTS["iiwa"])
+        
+        if args.voxel > 0:
+            obstacle_centers, obstacle_half_extents = voxelize(obstacle_centers, obstacle_half_extents, args.voxel)
+        
         # print(centers.shape)
         # print(half_extents.shape)
         # print(axes.shape)
         # print(motion_lengths)
-        write_data_to_bin(motion_lengths, centers, axes, half_extents, obstacle_centers, obstacle_half_extents, labels, here + "/test_data", f"data_{pid}.bin", pid)
+        write_data_to_bin(motion_lengths, centers, axes, half_extents, obstacle_centers, obstacle_half_extents, labels, output_dir, f"data_{pid}.bin", pid)
     pass

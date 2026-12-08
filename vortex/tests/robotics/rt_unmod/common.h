@@ -4,7 +4,8 @@
 #include "../shared/types.h"
 
 #define RT_TMAX 1e-6f
-
+#define RT_QUANT_PAD 1e-4f
+#define LEAF_SIZE 4 // must be between 1 and 255
 typedef struct {
     kernel_arg_t base;
     uint64_t     scene_addr;
@@ -31,8 +32,20 @@ typedef struct {
     float max[3];
 } rt_proc_box_t;
 
+typedef struct {
+    uint32_t kind;
+    float origin[3];
+    int8_t exp[3];
+    uint8_t pad0;
+    uint32_t child_offsets[4];
+    uint8_t qmin[4][3];
+    uint8_t qmax[4][3];
+    uint8_t pad1[4];
+} rt_bvh4_node_t;
+
 static_assert(sizeof(rt_scene_header_t) == 16, "rt_scene_header_t layout");
 static_assert(sizeof(rt_leaf_header_t)  == 16, "rt_leaf_header_t layout");
 static_assert(sizeof(rt_proc_box_t)  == 24, "rt_proc_box_t layout");
+static_assert(sizeof(rt_bvh4_node_t)  == 64, "rt_bvh4_node_t layout");
 
 #endif
