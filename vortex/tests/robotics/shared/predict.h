@@ -20,6 +20,9 @@
 #define CHT_Z_MIN  -0.586   // 0.36 - 0.946
 #define CHT_Z_MAX   1.306   // 0.36 + 0.946
 
+// Test: 0 = queue only, 1 = + table reads, 2 = + table updates, 3 = full prediction
+#define PRED_MODE 3
+
 
 // Kernel argument
 typedef struct {
@@ -73,10 +76,11 @@ static inline bool cht_predict(const uint8_t* table, uint32_t idx) {
 // Update the collision history table (COLL++ if collision, NONCOLL++ once every NONCOLL_UPDATE_EVERY if free)
 static inline bool check_and_update(const obb_t& link, const aabb_t* obstacles, uint32_t num_obstacles,
                                     uint8_t* table, uint32_t& free_count, result_t& r) {
-    uint32_t idx = cht_index(link.center);
     r.cdq_count++;
     bool collision = check_link(link, obstacles, num_obstacles, r.box_tests);
 
+#if PRED_MODE >= 2
+    uint32_t idx = cht_index(link.center);
     if (collision) {
         // COLL
         if (table[2 * idx] < 15) table[2 * idx]++;
@@ -86,6 +90,9 @@ static inline bool check_and_update(const obb_t& link, const aabb_t* obstacles, 
         if (free_count % NONCOLL_UPDATE_EVERY == 0 && table[2 * idx + 1] < 15)
             table[2 * idx + 1]++;
     }
+#else
+    (void)table; (void)free_count;
+#endif
     return collision;
 }
 
@@ -125,7 +132,12 @@ static inline result_t predict_motion(const motion_t& motion, const obb_t* obbs,
         for (uint32_t k = 0; k < L && !r.collided; k++) {
             const obb_t& link = obbs[(motion.first_pose + p) * L + k];
 
-            if (cht_predict(table, cht_index(link.center))) {
+            bool predicted = false;
+#if PRED_MODE >= 1
+            volatile bool read = cht_predict(table, cht_index(link.center));
+            if (PRED_MODE == 3) predicted = read;
+#endif
+            if (predicted) {
                 // Predicted collision: check now
                 if (check_and_update(link, obstacles, num_obstacles, table, free_count, r)) {
                     r.collided = 1;

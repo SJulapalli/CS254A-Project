@@ -9,7 +9,7 @@ import subprocess
 import argparse
 from datetime import datetime
 
-KERNELS = ["naive", "predict", "csp", "csp_predict", "rt_unmod"]
+KERNELS = ["naive", "predict", "csp", "csp_predict", "rt_unmod", "split", "split_csp", "csp_predict_fast"]
 
 ap = argparse.ArgumentParser()
 

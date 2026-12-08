@@ -4,7 +4,7 @@ import re
 
 import numpy as np
 
-SCENES = {1: "cubby", 2: "dresser", 3: "merged_cubby", 4: "tabletop"}
+SCENES = {1: "cubby", 2: "dresser", 3: "merged_cubby"}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("src")
@@ -85,7 +85,7 @@ for sid, name in SCENES.items():
 
     centers = rows[:, 2:5]
     axes = rows[:, 5:14].reshape(-1, 3, 3)
-    halves = rows[:, 14:17]
+    halves = rows[:, 14:17] / 2
     obstacles = octree_obstacles(os.path.join(args.src, "include", "octrees", f"mpinet_{name}_octree.h"))
 
     # obb_t: center[3], half_extent[3], axis[3][3]
