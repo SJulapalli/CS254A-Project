@@ -77,6 +77,12 @@ public:
                        LaneState& out, PerfStats& perf);
 };
 
+class OBBWalker {
+  public:
+  WalkResult walk_lane(const RtuReq& req, uint32_t lane, SceneView& sv,
+                       LaneState& out, PerfStats& perf);
+};
+
 }}  // namespace vortex::rtu
 
 #endif  // _VX_RTU_WALKER_H_

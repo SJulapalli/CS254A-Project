@@ -7,7 +7,7 @@
 
 namespace {
 std::vector<uint8_t> scene;
-std::vector<rt_proc_box_t> grown; //For check_cpu, needs the boxes grown from the obstacle data since they aren't in the scene anymore
+std::vector<rt_proc_box_t> boxes; //For check_cpu, needs the boxes grown from the obstacle data since they aren't in the scene anymore
 float radius = 0;
 uint32_t leaf_count = 0;
 static const rt_proc_box_t EMPTY_BOX = {{ INFINITY,  INFINITY,  INFINITY},
@@ -70,8 +70,8 @@ static uint32_t build_node(uint32_t first, uint32_t count, rt_proc_box_t& bounds
         leaf_header->prim_base = first;
 
         for (uint32_t i = 0; i < count; i++) {
-            proc_box[i] = grown[first + i];
-            bounds = merge(bounds, grown[first + i]);
+            proc_box[i] = boxes[first + i];
+            bounds = merge(bounds, boxes[first + i]);
         }
         
         leaf_count++;
@@ -112,12 +112,12 @@ void build_scene() {
     rt_proc_box_t root_bounds;
 
     scene.resize(sizeof(rt_scene_header_t));
-    grown.resize(num_obstacles);
+    boxes.resize(num_obstacles);
     
     for (uint32_t i = 0; i < num_obstacles; i++) {
         for (uint32_t dim = 0; dim < 3; dim++) {
-            grown[i].min[dim] = obstacles[i].center[dim] - obstacles[i].half_extent[dim] - radius;
-            grown[i].max[dim] = obstacles[i].center[dim] + obstacles[i].half_extent[dim] + radius;
+            boxes[i].min[dim] = obstacles[i].center[dim] - obstacles[i].half_extent[dim] - radius;
+            boxes[i].max[dim] = obstacles[i].center[dim] + obstacles[i].half_extent[dim] + radius;
         }
     }
 
@@ -159,9 +159,9 @@ std::vector<result_t> check_cpu() {
 
                 for (uint32_t i = 0; i < num_obstacles && !hit; i++) {
                     // Since the ray moves 1e-6f in the x-direction, we need to account for it in the test. Otherwise might have a minor divergence every now and then.
-                    inside = grown[i].min[0] - center[0] < RT_TMAX && center[0] <= grown[i].max[0]
-                          && grown[i].min[1] <= center[1] && center[1] <= grown[i].max[1]
-                          && grown[i].min[2] <= center[2] && center[2] <= grown[i].max[2];
+                    inside = boxes[i].min[0] - center[0] < RT_TMAX && center[0] <= boxes[i].max[0]
+                          && boxes[i].min[1] <= center[1] && center[1] <= boxes[i].max[1]
+                          && boxes[i].min[2] <= center[2] && center[2] <= boxes[i].max[2];
                     
                     if (inside) {
                         r.box_tests++;

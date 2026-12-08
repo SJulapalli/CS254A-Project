@@ -77,6 +77,9 @@ struct RtuReq {
   std::array<float,    VX_CFG_NUM_THREADS> tmax       = {};
   std::array<uint32_t, VX_CFG_NUM_THREADS> flags      = {};
   std::array<uint32_t, VX_CFG_NUM_THREADS> cull_mask  = {};
+  
+  // payload pointer for the OBB query. One per warp.
+  uint64_t payload = 0;
 
   // Per-lane cb_ret action codes (CB_ACTION only). One of VX_RT_CB_*.
   std::array<uint32_t, VX_CFG_NUM_THREADS> cb_action  = {};
@@ -219,6 +222,9 @@ constexpr uint32_t kRtuSceneKindTriList = 0;
 constexpr uint32_t kRtuSceneKindTlas    = 1;
 constexpr uint32_t kRtuSceneKindBvh4    = 2;
 constexpr uint32_t kRtuSceneKindBvh6    = 3;
+
+// Padded OBBs are of size 64B currently, if any changes are made to rt_obb_t's size they need to match here.
+constexpr uint32_t kRtuObbStride = 64;
 
 // True-hardware model: the RTU is built for ONE scene format, selected at
 // COMPILE time by VX_CFG_RTU_BVH_WIDTH (0 = flat triangle-list, 4 = CW-BVH4,

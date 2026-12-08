@@ -532,7 +532,13 @@ public:
 #if VX_CFG_RTU_BVH_WIDTH == 0
     WalkResult r = flat_walker_.walk_lane(s.req, cx.lane, sv, result, walk);
 #else
-    WalkResult r = bvh4_walker_.walk_lane(s.req, cx.lane, sv, result, walk);
+    WalkResult r;
+    if (s.req.flags[cx.lane] & VX_RT_FLAG_OBB_QUERY) {
+      r = obb_walker_.walk_lane(s.req, cx.lane, sv, result, walk);
+    } else {
+      r = bvh4_walker_.walk_lane(s.req, cx.lane, sv, result, walk);
+    }
+    
 #endif
 
     uint32_t box     = uint32_t(walk.bvh_box_tests         - cx.chg_box);
@@ -761,6 +767,7 @@ private:
   FlatWalker           flat_walker_;
 #else
   Bvh4Walker           bvh4_walker_;
+  OBBWalker            obb_walker_;
 #endif
   MemoryEngine         mem_engine_;
   // Coherency gather: octant signature of the most recently promoted slot.

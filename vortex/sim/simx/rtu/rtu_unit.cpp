@@ -509,6 +509,7 @@ instr_trace_t* RtuUnit::process_trace_uop(instr_trace_t* trace, uint32_t block_i
     req.trace    = trace;
     req.block_id = block_id;
     req.warp_id  = wid;
+    req.payload = trace_payload_.at(wid) & kSceneAddrMask;
     uint32_t bits = 0;
     for (uint32_t t = 0; t < VX_CFG_NUM_THREADS; ++t) {
       if (!trace->tmask.test(t)) continue;

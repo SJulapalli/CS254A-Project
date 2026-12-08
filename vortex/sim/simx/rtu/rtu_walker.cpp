@@ -27,6 +27,8 @@
                              // world_to_object_ray
 #include "rtu_classifier.h"  // classify_tri_hit, finalise_lane
 
+#include "../../../tests/robotics/shared/box_test.h" // we use obb_vs_abb, obb_t, and aabb_t so the checks and dataformats match the CPU check.
+
 namespace vortex { namespace rtu {
 
 namespace {
@@ -59,6 +61,33 @@ void read_scene_bytes(SceneView& sv, uint32_t off, uint32_t len, uint8_t* out) {
     }
     done += n;
     pos  += n;
+  }
+}
+
+// We don't have any guarantees on where the OBB buffer is stored, so we need an absolute address calculation
+void read_abs_bytes(SceneView& sv, uint64_t addr, uint32_t len, uint8_t* out) {
+  uint32_t done = 0;
+  uint64_t line;
+  uint32_t byte_offset;
+  uint32_t n;
+  
+  while (done < len) {
+    // calculate line and byte offset, since obbs are padded to 64B this shouldn't run more than once.
+    line = (addr + done) & kRtuLineMask;
+    byte_offset = uint32_t(addr + done - line);
+    n  = std::min(len - done, uint32_t(VX_CFG_MEM_BLOCK_SIZE) - byte_offset);
+    
+    auto it = sv.lines->find(line);
+    if (it == sv.lines->end()) {
+      if (!sv.miss) {
+        sv.miss = true;
+        sv.miss_line = line;
+      }
+      std::memset(out + done, 0, n);
+    } else {
+      std::memcpy(out + done, it->second.data() + byte_offset, n);
+    }
+    done += n;
   }
 }
 
@@ -713,6 +742,113 @@ WalkResult Bvh4Walker::walk_lane(const RtuReq& req, uint32_t t, SceneView& sv,
   // Top-level (non-instanced) triangles carry no instance flags.
   walk_bvh4_subtree(sv, ro, rd, root_off, 0, 0, 0, ctx, perf);
   if (sv.miss) return {true, false};
+
+  return {false, emit_lane_result(req, l, t, ctx)};
+}
+
+WalkResult OBBWalker::walk_lane(const RtuReq& req, uint32_t t, SceneView& sv, LaneState& l, PerfStats& perf) {
+  // VxBvhSceneHeader: word0 = root node byte offset. Reading it is the ray's
+  // first scene access, and therefore its first fetch.
+  uint8_t hdr[kRtuSceneHeaderBytes];
+  read_scene_bytes(sv, 0, sizeof(hdr), hdr);
+  uint32_t root_off = 0;
+  std::memcpy(&root_off, hdr, sizeof(uint32_t));
+  
+  obb_t obb;
+  uint32_t obb_index = uint32_t(req.tmin[t]);
+  read_abs_bytes(sv, req.payload + uint64_t(obb_index) * kRtuObbStride, sizeof(obb_t), reinterpret_cast<uint8_t*>(&obb)); //can't write straight into obb as an obb_t, need the reinterpret cast.
+
+  if (sv.miss) return {true, false};
+
+  const float ro[3] = { req.origin_x[t], req.origin_y[t], req.origin_z[t] };
+  const float rd[3] = { req.dir_x[t],    req.dir_y[t],    req.dir_z[t]   };
+  WalkCtx ctx = init_ctx(req, t, ro, rd, l);
+
+  std::vector<uint32_t> stack;
+  uint32_t offset;    // node/leaf offset being read
+  uint8_t kind_buf[4];
+  uint32_t kind_word; // same data as kind_buf
+  uint32_t kind;    // lowest byte indicates if internal node or leaf.
+  uint32_t count;   // num children/obstacles for a node/leaf
+  uint8_t node_buf[sizeof(VxBvhInternalNode)];  // full node data for internal nodes
+  VxBvhNodeView node_view;                      // node view for the decoded node
+  uint32_t child_offset;                        // child's offset
+  VxBvhLeafHeader lhdr;                         // leaf header
+  aabb_t obstacle;
+  float min, max; //axes of the child's boxes
+  bool hit = false;
+
+  //DFS over the Bvh4 Tree, stops at the first obstacle collision.
+  stack.push_back(root_off);
+  while (!stack.empty() && !hit) {
+    offset = stack.back();
+    stack.pop_back();
+
+    // Reads scene data to get node kind
+    read_scene_bytes(sv, offset, 4, kind_buf);
+    if (sv.miss) return {true, false};
+
+    std::memcpy(&kind_word, kind_buf, 4);
+    kind = kind_word & kVxBvhKindMask;
+    count = (kind_word >> kVxBvhCountShift) & kVxBvhCountMask;
+
+    // internal nodes
+    if (kind == kVxBvhKindInternal) {
+      perf.bvh_nodes_fetched++;
+
+      read_scene_bytes(sv, offset, sizeof(node_buf), node_buf);
+      if (sv.miss) return {true, false};
+      
+      decode_bvh4_node(reinterpret_cast<const VxBvhInternalNode*>(node_buf), count, node_view);
+
+      // visits children in the original order
+      for (int i = int(node_view.n_children) - 1; i >= 0; i--) {
+        if (node_view.child_offsets[i] != kVxBvhChildEmpty) {
+          child_offset = node_view.child_offsets[i] & kVxBvhChildOffsetMask;
+
+          // reconstruct scene bounding box, reads it into obstacle but not technically an obstacle AABB
+          for (int a = 0; a < 3; a++) {
+            min = node_view.origin[a] + quant_corner(node_view.qaabb_min[i][a], node_view.exp[a]);
+            max = node_view.origin[a] + quant_corner(node_view.qaabb_max[i][a], node_view.exp[a]);
+
+            obstacle.center[a] = 0.5f * (min + max);
+            obstacle.half_extent[a] = 0.5f * (max - min);
+          }
+          
+          // performing the actual box test, if there's no potential collision then checks the next child.
+          perf.bvh_box_tests++;
+          if (obb_vs_aabb(obb, obstacle)) {
+            // checks if the stack would've overflowed.
+            if (stack.size() >= VX_CFG_RTU_STACK_DEPTH) {
+              perf.bvh_stack_restarts++;
+            }
+            stack.push_back(child_offset);
+          }
+        }
+      }
+    // leaf nodes
+    } else if (kind == kVxBvhKindLeafProc) {
+      perf.bvh_leaves_fetched++;
+
+      read_scene_bytes(sv, offset, sizeof(lhdr), reinterpret_cast<uint8_t*>(&lhdr));
+      if (sv.miss) return {true, false};
+
+      // looping over the actual obstacle AABBs
+      for (uint32_t i = 0; i < count && !hit; i++) {
+        read_scene_bytes(sv, offset + kVxBvhLeafHeaderBytes + i * sizeof(aabb_t), sizeof(aabb_t), reinterpret_cast<uint8_t*>(&obstacle));
+        if (sv.miss) return {true, false};
+
+        perf.bvh_box_tests++;
+        
+        if (obb_vs_aabb(obb, obstacle)) {
+          hit = true;
+          ctx.any_hit = true;
+          ctx.best_t = 0.f;
+          ctx.best_prim = lhdr.prim_base + i;
+        }
+      }
+    }
+  }
 
   return {false, emit_lane_result(req, l, t, ctx)};
 }
