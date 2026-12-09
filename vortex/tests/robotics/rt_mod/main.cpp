@@ -1,50 +1,12 @@
-#include <vortex2.h>
+#include "../shared/host.h"
 #include "common.h"  // already includes types.h so don't double include
 #include "../shared/box_test.h"
 #include <rtu_cfg.h>
 
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <iostream>
-#include <unistd.h>
-#include <vector>
 #include <algorithm>
 
-#define CHECK(expr) do { \
-    vx_result_t _r = (expr); \
-    if (_r != VX_SUCCESS) { \
-        std::fprintf(stderr, "FAIL %s:%d: '%s' returned %s\n", \
-                     __FILE__, __LINE__, #expr, vx_result_string(_r)); \
-        std::exit(1); \
-    } \
-} while (0)
-
 namespace {
-const char* kernel_file = "kernel.vxbin";
-const char* data_file   = "data.bin";
-
-void parse_args(int argc, char** argv) {
-    int c;
-    while ((c = getopt(argc, argv, "f:k:h")) != -1) {
-        switch (c) {
-            case 'f': data_file   = optarg; break;
-            case 'k': kernel_file = optarg; break;
-            default:
-                std::cout << "Usage: [-k kernel] [-f file] [-h]" << std::endl;
-                std::exit(c == 'h' ? 0 : -1);
-        }
-    }
-}
-
-file_header_t header;
-std::vector<obb_t> obbs;
 std::vector<rt_obb_t> obbs_padded;
-std::vector<aabb_t> obstacles;
-std::vector<motion_t> motions;
-std::vector<uint8_t> labels;
 std::vector<uint8_t> scene;
 std::vector<rt_proc_box_t> boxes; // No longer "grown" as there's no radius increase.
 // float radius = 0;
@@ -146,48 +108,6 @@ static uint32_t build_node(uint32_t first, uint32_t count, rt_proc_box_t& bounds
     return offset; // no leaf tag needed as it's internal node.
 }
 
-// Read file into memory & quit if file runs out early.
-void read_exact(void* dst, size_t size, size_t count, FILE* f) {
-    if (std::fread(dst, size, count, f) != count) {
-        std::fprintf(stderr, "file too short\n");
-        std::exit(1);
-    }
-}
-
-void load_file(const char* path) {
-    FILE* f = std::fopen(path, "rb");
-    // Check if file exists
-    if (!f) {
-        std::fprintf(stderr, "cannot open %s\n", path);
-        std::exit(1);
-    }
-
-    read_exact(&header, sizeof(header), 1, f);
-    // Sanity check: struct sizes in the file must match common.h
-    if (header.obb_size != sizeof(obb_t) || header.aabb_size != sizeof(aabb_t)) {
-        std::fprintf(stderr, "struct size mismatch\n");
-        std::exit(1);
-    }
-
-    // Read rest of data then save
-    obbs.resize(header.num_poses * header.links_per_pose);
-    obbs_padded.resize(obbs.size());
-    obstacles.resize(header.num_obstacles);
-    motions.resize(header.num_motions);
-
-    read_exact(obbs.data(),      sizeof(obb_t),    obbs.size(),      f);
-    read_exact(obstacles.data(), sizeof(aabb_t),   obstacles.size(), f);
-    read_exact(motions.data(),   sizeof(motion_t), motions.size(),   f);
-    labels.resize(obbs.size());
-    read_exact(labels.data(), 1, labels.size(), f);
-    std::fclose(f);
-
-    for (uint32_t i = 0; i < obbs.size(); i++) {
-        obbs_padded[i].obb = obbs[i];
-        obbs_padded[i].pad = 0;
-    }
-}
-
 void build_scene() {
     uint32_t num_obstacles = header.num_obstacles;
     uint32_t root;
@@ -252,6 +172,13 @@ int main(int argc, char** argv) {
     std::cout << "data file: " << data_file << std::endl;
 
     load_file(data_file);
+
+    obbs_padded.resize(obbs.size());
+    for (uint32_t i = 0; i < obbs.size(); i++) {
+        obbs_padded[i].obb = obbs[i];
+        obbs_padded[i].pad = 0;
+    }
+
     std::printf("motions=%u poses=%u obstacles=%u\n",
                 header.num_motions, header.num_poses, header.num_obstacles);
 
@@ -402,31 +329,11 @@ int main(int argc, char** argv) {
         total_cdq       += actual[m].cdq_count;
         total_box_tests += actual[m].box_tests;
     }
-    // Check GPU results against PyBullet labels
-    // Only reports error if PyBullet says collided but GPU says free.
-    uint32_t L = header.links_per_pose;
     uint32_t extras = 0;
     uint32_t misses = 0;
-    for (uint32_t i = 0; i < num_motions; ++i) {
-        const motion_t& motion = motions[i];
-        bool pybullet_collided = false;
-        for (uint32_t p = 0; p < motion.num_poses && !pybullet_collided; ++p)
-            for (uint32_t k = 0; k < L && !pybullet_collided; ++k)
-                pybullet_collided = labels[(motion.first_pose + p) * L + k];
-        // error
-        if (pybullet_collided && !actual[i].collided) {
-            std::printf("*** motion %u: pybullet collided, box free\n", i);
-            misses++;
-            ++errors;
-        }
-        // not error, warning
-        else if (!pybullet_collided && actual[i].collided) {
-            ++extras;
-        }
-    }
+    check_labels(actual, num_motions, errors, misses, extras);
 
-std::printf("RESULT: motions=%u poses=%u obstacles=%u cdq=%lu box_tests=%lu misses=%u extras=%u cores=%lu warps=%lu threads=%lu\n",
-            header.num_motions, header.num_poses, header.num_obstacles, (unsigned long)total_cdq, (unsigned long)total_box_tests, misses, extras, (unsigned long)cores, (unsigned long)warps, (unsigned long)threads);
+    print_result(total_cdq, total_box_tests, misses, extras, cores, warps, threads);
 
     // Free GPU resources
     vx_event_release(read_ev);
@@ -443,17 +350,5 @@ std::printf("RESULT: motions=%u poses=%u obstacles=%u cdq=%lu box_tests=%lu miss
     vx_device_release(dev);
     
 
-    if (extras) {
-        std::printf("%u of %u motions: PyBullet said free but box said collided\n",
-                    extras, num_motions);
-    }
-
-    if (errors) {
-        std::cout << "Found " << errors << " errors!\nFAILED!" << std::endl;
-        return 1;
-    }
-
-    std::cout << "PASSED!" << std::endl;
-
-    return 0;
+    return finish(errors, extras, num_motions);
 }
