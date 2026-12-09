@@ -229,8 +229,8 @@ constexpr uint32_t kRtuObbStride = 64;
 // These numbers are taken directly from RoboGPU's Seperating Axis Collision Test (SACT) benchmarks. 
 constexpr uint32_t kRtuStatesPerSat = 1; // one per test, this is modeled off the existing box test but could be different for a more accurate RoboGPU implementation.
 constexpr uint32_t kRtuSatPreLat    = 14;  // SACT pre-processing, 1 total
-constexpr uint32_t kRtuSatFaceLat   = 12;  // SACT box-normal operation, 6 total
-constexpr uint32_t kRtuSatEdgeLat   = 12;  // SACT edge x edge operation, 9 total
+constexpr uint32_t kRtuSatFaceLat   = 12;  // SACT box-normal operation, 6 total. 12 for parallel, 72 for sequential
+constexpr uint32_t kRtuSatEdgeLat   = 12;  // SACT edge x edge operation, 9 total. 12 for parallel, 108 for sequential
 
 
 // True-hardware model: the RTU is built for ONE scene format, selected at
