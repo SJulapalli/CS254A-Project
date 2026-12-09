@@ -746,6 +746,24 @@ WalkResult Bvh4Walker::walk_lane(const RtuReq& req, uint32_t t, SceneView& sv,
   return {false, emit_lane_result(req, l, t, ctx)};
 }
 
+// Helper function that checks if a box-normal axis test seperates, giving an early exit condition
+// If false, then edge x edge tests are needed
+static bool sat_face_exit(const obb_t& obb, const aabb_t& obstacle) {
+  const float obstacle_axes[3][3] = { {1, 0, 0}, {0, 1, 0}, {0, 0, 1} };
+  
+  for (int i = 0; i < 3; i++) {
+    if (gap_along(obstacle_axes[i], obb, obstacle))
+      return true;
+  }
+
+  for (int j = 0; j < 3; j++) {
+    if (gap_along(obb.axis[j], obb, obstacle))
+      return true;
+  }
+  
+  return false;
+}
+
 WalkResult OBBWalker::walk_lane(const RtuReq& req, uint32_t t, SceneView& sv, LaneState& l, PerfStats& perf) {
   // VxBvhSceneHeader: word0 = root node byte offset. Reading it is the ray's
   // first scene access, and therefore its first fetch.
@@ -756,7 +774,7 @@ WalkResult OBBWalker::walk_lane(const RtuReq& req, uint32_t t, SceneView& sv, La
   
   obb_t obb;
   uint32_t obb_index = uint32_t(req.tmin[t]);
-  read_abs_bytes(sv, req.payload + uint64_t(obb_index) * kRtuObbStride, sizeof(obb_t), reinterpret_cast<uint8_t*>(&obb)); //can't write straight into obb as an obb_t, need the reinterpret cast.
+  read_abs_bytes(sv, req.payload + uint64_t(obb_index) * kRtuObbStride, sizeof(obb_t), reinterpret_cast<uint8_t*>(&obb));
 
   if (sv.miss) return {true, false};
 
@@ -816,7 +834,11 @@ WalkResult OBBWalker::walk_lane(const RtuReq& req, uint32_t t, SceneView& sv, La
           }
           
           // performing the actual box test, if there's no potential collision then checks the next child.
-          perf.bvh_box_tests++;
+          perf.bvh_sat_tests++;
+          if (!sat_face_exit(obb, obstacle)) {
+            perf.bvh_sat_edge++;
+          }
+
           if (obb_vs_aabb(obb, obstacle)) {
             // checks if the stack would've overflowed.
             if (stack.size() >= VX_CFG_RTU_STACK_DEPTH) {
@@ -838,7 +860,10 @@ WalkResult OBBWalker::walk_lane(const RtuReq& req, uint32_t t, SceneView& sv, La
         read_scene_bytes(sv, offset + kVxBvhLeafHeaderBytes + i * sizeof(aabb_t), sizeof(aabb_t), reinterpret_cast<uint8_t*>(&obstacle));
         if (sv.miss) return {true, false};
 
-        perf.bvh_box_tests++;
+        perf.bvh_sat_tests++;
+        if (!sat_face_exit(obb, obstacle)) {
+          perf.bvh_sat_edge++;
+        }
         
         if (obb_vs_aabb(obb, obstacle)) {
           hit = true;

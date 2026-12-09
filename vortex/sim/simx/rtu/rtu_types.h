@@ -226,6 +226,13 @@ constexpr uint32_t kRtuSceneKindBvh6    = 3;
 // Padded OBBs are of size 64B currently, if any changes are made to rt_obb_t's size they need to match here.
 constexpr uint32_t kRtuObbStride = 64;
 
+// These numbers are taken directly from RoboGPU's Seperating Axis Collision Test (SACT) benchmarks. 
+constexpr uint32_t kRtuStatesPerSat = 1; // one per test, this is modeled off the existing box test but could be different for a more accurate RoboGPU implementation.
+constexpr uint32_t kRtuSatPreLat    = 14;  // SACT pre-processing, 1 total
+constexpr uint32_t kRtuSatFaceLat   = 12;  // SACT box-normal operation, 6 total
+constexpr uint32_t kRtuSatEdgeLat   = 12;  // SACT edge x edge operation, 9 total
+
+
 // True-hardware model: the RTU is built for ONE scene format, selected at
 // COMPILE time by VX_CFG_RTU_BVH_WIDTH (0 = flat triangle-list, 4 = CW-BVH4,
 // 6 = CW-BVH6). TLAS instancing is an orthogonal compile-time capability
@@ -517,6 +524,9 @@ struct Context {
   // root, so the work of the newest step is the difference against these.
   uint64_t chg_box = 0, chg_tri = 0, chg_inst = 0, chg_restart = 0;
   uint64_t chg_nodes = 0, chg_leaves = 0;
+
+  uint64_t chg_sat = 0;
+  uint64_t chg_sat_edge = 0;
 };
 
 // Shader queue entry. One per yielded (slot, lane). The
@@ -597,6 +607,9 @@ struct PerfStats {
   // traversal, and ticks where at least one context was draining them.
   uint64_t walker_cycles_total = 0;
   uint64_t walker_busy_ticks   = 0;
+  
+  uint64_t bvh_sat_tests = 0;
+  uint64_t bvh_sat_edge = 0;
 
   PerfStats& operator+=(const PerfStats& rhs) {
     rays_issued            += rhs.rays_issued;
@@ -626,6 +639,8 @@ struct PerfStats {
     rtu_busy_ticks         += rhs.rtu_busy_ticks;
     walker_cycles_total    += rhs.walker_cycles_total;
     walker_busy_ticks      += rhs.walker_busy_ticks;
+    bvh_sat_tests += rhs.bvh_sat_tests;
+    bvh_sat_edge += rhs.bvh_sat_edge;
     return *this;
   }
 };

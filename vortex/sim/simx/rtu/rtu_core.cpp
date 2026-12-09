@@ -284,8 +284,13 @@ public:
         (unsigned long long)p.miss_callbacks,
         (unsigned long long)p.is_callbacks,
         (unsigned long long)p.reformation_yields);
+    
+    if (p.bvh_sat_tests != 0) {
+      std::fprintf(stderr, "[rtu-stats] sat_tests=%llu sat_edge=%llu\n", (unsigned long long)p.bvh_sat_tests, (unsigned long long)p.bvh_sat_edge);
+    }
   }
 
+  
   void reset() {
     pool_.reset();
     for (auto& cx : contexts_) cx = Context{};
@@ -547,18 +552,24 @@ public:
     uint32_t restart = uint32_t(walk.bvh_stack_restarts    - cx.chg_restart);
     uint32_t nodes   = uint32_t(walk.bvh_nodes_fetched     - cx.chg_nodes);
     uint32_t leaves  = uint32_t(walk.bvh_leaves_fetched    - cx.chg_leaves);
+    uint32_t sat = uint32_t(walk.bvh_sat_tests - cx.chg_sat);
+    uint32_t sat_edge = uint32_t(walk.bvh_sat_edge - cx.chg_sat_edge);
     perf_stats_.bvh_box_tests         += box;
     perf_stats_.bvh_tri_tests         += tri;
     perf_stats_.bvh_instance_descents += inst;
     perf_stats_.bvh_stack_restarts    += restart;
     perf_stats_.bvh_nodes_fetched     += nodes;
     perf_stats_.bvh_leaves_fetched    += leaves;
+    perf_stats_.bvh_sat_tests += sat;
+    perf_stats_.bvh_sat_edge += sat_edge;
     cx.chg_box     = walk.bvh_box_tests;
     cx.chg_tri     = walk.bvh_tri_tests;
     cx.chg_inst    = walk.bvh_instance_descents;
     cx.chg_restart = walk.bvh_stack_restarts;
     cx.chg_nodes   = walk.bvh_nodes_fetched;
     cx.chg_leaves  = walk.bvh_leaves_fetched;
+    cx.chg_sat = walk.bvh_sat_tests;
+    cx.chg_sat_edge = walk.bvh_sat_edge;
 
     // What this step costs the shared front end: one FSM state per node, leaf,
     // triangle, child box and instance descent that the newly-arrived line
@@ -567,7 +578,8 @@ public:
                   + box    * kRtuStatesPerBox
                   + leaves * kRtuStatesPerLeaf
                   + tri    * kRtuStatesPerTri
-                  + inst   * kRtuStatesPerInst;
+                  + inst   * kRtuStatesPerInst
+                  + sat * kRtuStatesPerSat;
     cx.img_states = nodes  * kRtuImageStatesPerNode
                   + box    * kRtuImageStatesPerBox
                   + leaves * kRtuImageStatesPerLeaf
@@ -580,6 +592,7 @@ public:
     uint32_t lat = 0;
     if (box) lat = std::max(lat, BoxPe::pipe_depth());
     if (tri) lat = std::max(lat, TriPe::pipe_depth());
+    if (sat) lat = std::max(lat, kRtuSatPreLat + kRtuSatFaceLat + (sat_edge ? kRtuSatEdgeLat : 0)); // Gives different cycle counts depending on whether we reach the edge tests or early exit.
     lat += kRtuXformLatency * inst;
     lat += VX_CFG_RTU_STACK_DEPTH * restart;
     cx.pe_lat = lat;
