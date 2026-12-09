@@ -1,7 +1,6 @@
 *.bin
 *.pyc
 *.pkl
-*.csv
 
 coll_prediction_artifact/trace_generation/bit_planning/dump.txt
 coll_prediction_artifact/trace_generation/bit_planning/out/

@@ -1,0 +1,4 @@
+problem,kernel,status,cycles,instrs,motions,poses,obstacles,cdq,box_tests,misses,extras,cores,warps,threads,rtu_rays_issued,rtu_mem_reads,rtu_bvh_nodes,rtu_bvh_leaves,rtu_box_tests,rtu_sat_tests,rtu_sat_edge,rtu_busy_ticks,rtu_front_end_ticks,rtu_cb_is,data
+1,rt_mod,PASSED,891677,96544,60,956,5365,10015,0,0,0,1,4,4,2640,46045,19044,719,0,76628,10284,881144,223813,0,test_data_mpinet
+2,rt_mod,PASSED,1498340,73958,56,896,4917,6676,0,0,0,1,4,4,2018,74056,36188,1594,0,144642,33153,1481393,388174,0,test_data_mpinet
+3,rt_mod,PASSED,1757998,79326,69,1091,4850,8115,0,0,0,1,4,4,2160,93085,50180,858,0,199460,44217,1747497,528317,0,test_data_mpinet
