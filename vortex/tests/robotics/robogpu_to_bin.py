@@ -11,8 +11,11 @@ ap.add_argument("src")
 ap.add_argument("--motion-len", type=int, default=16)
 ap.add_argument("--max-poses", type=int, default=0)
 ap.add_argument("--out", default="test_data_mpinet")
+ap.add_argument("--random-len", type=int, nargs=2, metavar=("MIN", "MAX"))  # random motion lengths in [MIN, MAX] instead of --motion-len
+ap.add_argument("--seed", type=int, default=0)  # seed for --random-len
 args = ap.parse_args()
 os.makedirs(args.out, exist_ok=True)
+rng = np.random.default_rng(args.seed)
 
 # Regexes for parsing files
 # One number, like 0.8626, -0.379, or 1e-05
@@ -94,8 +97,19 @@ for sid, name in SCENES.items():
     aabbs = obstacles.astype(np.float32)
 
     # Motions: consecutive chunks of the trajectory
-    starts = np.arange(0, P, args.motion_len)
-    motions = np.stack([starts, np.minimum(args.motion_len, P - starts)], axis=1).astype(np.uint32)
+    if args.random_len:
+        # Same path, cut into chunks of random length between MIN and MAX
+        lengths, used = [], 0
+        while used < P:
+            n = min(int(rng.integers(args.random_len[0], args.random_len[1] + 1)), P - used)
+            lengths.append(n)
+            used += n
+        lengths = np.array(lengths)
+        starts = np.concatenate([[0], np.cumsum(lengths)[:-1]])
+        motions = np.stack([starts, lengths], axis=1).astype(np.uint32)
+    else:
+        starts = np.arange(0, P, args.motion_len)
+        motions = np.stack([starts, np.minimum(args.motion_len, P - starts)], axis=1).astype(np.uint32)
 
     # Labels: 2 = no reference answer, so main.cpp skips the check
     labels = np.full(P * L, 2, dtype=np.uint8)
