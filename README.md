@@ -92,13 +92,15 @@ labels      1 byte each          PyBullet result per link box; 1 = collides
 
 ### 4. Voxelized Obstacles
 
-To generate KUKA data with more obstacles, gen_data.py can cut every obstacle box into smaller voxels:
+To generate KUKA data with more obstacles, gen_data.py can cut every obstacle box into smaller voxels. This is the preferred approach for the RTU acceleration tests, as the RoboGPU paper tested their paper on similarly voxelized data. Voxelized test data can be generated from the Kuka dataset with the following command:
 
 ```
 python3 vortex/tests/robotics/gen_data.py --voxel 0.08
 ```
 
 --voxel is the cube size in meters. Thus (--voxel 0.08) generates 8cm boxes, and will go in test_data_vox8 folder.
+
+MpiNet data is already voxelized, and does not benefit from this step. Matching MpiNet voxelization requires voxels within 1-5 cm.
 
 ## Generate MpiNet collision data for Vortex
 
@@ -169,3 +171,165 @@ It prints one line per problem:
 
 A problem passes when the GPU result matches the CPU result for every motion,
 and (KUKA only) no motion has a miss.
+
+## OBB walker in RTL (RTU area)
+
+rt_mod runs each link's collision check inside the RTU: the RTU walks the
+obstacle tree and tests the link's oriented box (OBB) against each obstacle box.
+In SimX this is the OBBWalker (vortex/sim/simx/rtu/rtu_walker.cpp). To see how
+much hardware that takes, we wrote it in RTL, checked it against SimX, and
+synthesized it for its area.
+
+One request is one OBB query. The unit walks the 4-wide tree depth first (32-entry
+stack), tests each child box against the OBB with the 15-axis separating axis
+test (SAT), tests the obstacle boxes in each leaf it reaches, and stops at the
+first hit. It returns hit/miss, the obstacle hit, and the same counters SimX
+reports (nodes, leaves, SAT tests, edge-axis tests, stack restarts).
+
+The RTL is in vortex/hw/rtl/rtu/:
+
+```
+VX_rtu_obb_walker.sv   top: tree walk, stack, memory reads, counters
+VX_rtu_obb_setup.sv    once per query: the OBB's part of each of the 15 SAT axes
+VX_rtu_obb_box.sv      decodes the child boxes stored in a tree node
+VX_rtu_obb_sat_pe.sv   15-axis SAT, one box per cycle (54 FP multipliers, 48 FP adders)
+VX_rtu_obb_dot3.sv     3-element dot product
+VX_rtu_obb_fadd.sv     FP32 add/subtract on Vortex's VX_fma_unit
+VX_rtu_obb_fmul.sv     FP32 multiply on Vortex's VX_fma_unit
+```
+
+The test and the area script are in vortex/hw/unittest/rtu_obb_walker/.
+
+### 1. Check that it works
+
+The test needs Linux, so run it in WSL, in the same setup used for run_all.py.
+It uses Verilator from the Vortex toolchain (run `./ci/toolchain_install.sh --verilator`
+from vortex/ if it is missing). It reads the .bin files made in the sections above.
+
+From vortex/build:
+
+```
+../configure
+cd hw/unittest/rtu_obb_walker
+make
+./rtu_obb_walker ../../../../tests/robotics/test_data_vox8/data_2000.bin
+```
+
+`../configure` copies the test's Makefile into the build folder (needed once).
+`make` builds the RTL with Verilator and SimX's walker as the reference, which
+takes a few minutes. If it runs out of memory, use `make THREADS=2`.
+
+The test builds the same obstacle tree rt_mod builds and runs every OBB query
+through both the RTL and SimX's OBBWalker. Hit/miss, the obstacle hit, and all
+five counters must match. Each result is also checked against a brute-force test
+of the OBB against every obstacle.
+
+```
+data=../../../../tests/robotics/test_data_vox8/data_2000.bin motions=56 poses=72 links=7 obstacles=464 scene=20432B leaves=240 latency=20
+[cdq] queries=376 hits=7
+[cdq] bvh_nodes=850 bvh_leaves=7 sat_tests=3412 sat_edge=518 stack_restarts=0
+[cdq] line_fetches=1858 cycles=111690 avg_cycles=297.0 max_cycles=965
+[cdq] mismatches: vs SimX=0 vs brute force=0 stack overflows=0
+PASSED
+```
+
+- queries: the OBB queries rt_mod's kernel makes (per motion: poses in order,
+  links in order, stop at the first collision)
+- bvh_*: totals; they equal the rtu-stats of a SimX run of rt_mod on the same problem
+- cycles: RTL cycles, with 20 cycles of memory latency per 64-byte line
+- mismatches: must all be 0
+
+Options:
+
+```
+--all         check every link box in the file, not only rt_mod's queries
+--random N    also check N random OBBs (half placed against an obstacle, to test near misses)
+--latency L   memory latency in cycles (default 20)
+--seed S      seed for --random
+```
+
+We checked KUKA vox8 problems 2000 and 2001 (also with --all and --random) and
+MπNet scenes 1 to 3, with 0 mismatches.
+
+### 2. Check its area
+
+synth.py converts the RTL to Verilog with sv2v, then synthesizes it with Yosys
+onto the Nangate 45nm cell library (vortex/hw/syn/libs/, the FreePDK45 library
+RoboGPU reports area with). It does not need a Vortex build, and it runs in WSL
+or in Windows PowerShell.
+
+Install the tools (these versions give the numbers below).
+
+WSL:
+
+```
+sudo apt install python3-venv unzip wget
+python3 -m venv ~/synth-env
+source ~/synth-env/bin/activate
+pip install yowasp-yosys==0.71.0.0.post1285
+wget https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Linux.zip
+unzip sv2v-Linux.zip -d ~/sv2v
+```
+
+Run `source ~/synth-env/bin/activate` again in each new terminal.
+
+PowerShell (Python 3 from python.org):
+
+```
+python -m pip install yowasp-yosys==0.71.0.0.post1285
+Invoke-WebRequest https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Windows.zip -OutFile sv2v.zip
+Expand-Archive sv2v.zip $HOME\sv2v
+```
+
+Run it from the top of the repo.
+
+WSL:
+
+```
+python3 vortex/hw/unittest/rtu_obb_walker/synth.py --sv2v ~/sv2v/sv2v-Linux/sv2v --out ~/synth_walker
+```
+
+PowerShell:
+
+```
+python vortex\hw\unittest\rtu_obb_walker\synth.py --sv2v $HOME\sv2v\sv2v-Windows\sv2v.exe --out $HOME\synth_walker
+```
+
+The full walker takes about 15 to 30 minutes. To try it quickly, synthesize one
+block by naming it first, for example `synth.py VX_rtu_obb_box ...` (about a
+minute, 75,824 µm²).
+
+It prints the total and each block's area in µm²:
+
+```
+VX_rtu_obb_walker: 1,024,957 um^2 (1.025 mm^2), yosys 15.0 min
+  own logic                         41,803
+  1 x VX_rtu_obb_box                76,567
+  1 x VX_rtu_obb_sat_pe            815,429
+  1 x VX_rtu_obb_setup              91,158
+```
+
+| Block | Area (µm²) | Share |
+|---|---:|---:|
+| SAT test (VX_rtu_obb_sat_pe) | 815,429 | 79.6% |
+| Per-query setup (VX_rtu_obb_setup) | 91,158 | 8.9% |
+| Box decode (VX_rtu_obb_box) | 76,567 | 7.5% |
+| Tree walk, stack, line buffer (own logic) | 41,803 | 4.1% |
+| Total | 1,024,957 (≈1.02 mm²) | |
+
+The full report is reports/stat.txt in the --out folder. The area is the total
+cell area at the library's typical corner, without wiring. 93% of it is the 124
+FP units (60 multipliers at 9,403 µm² each, 64 adders at 6,145 µm² each, all
+Vortex's VX_fma_unit).
+
+### 3. Compared with the RTU
+
+The RTU already in Vortex (vortex/hw/rtl/rtu/VX_rtu_core.sv), synthesized the
+same way, is about 1.40 mm². This number is not scripted in the repo: we
+synthesized the RTU with its FP units and SRAMs left out, then added the area of
+each FP unit type times its count and an SRAM estimate from
+vortex/hw/syn/yosys/sram_cost.py.
+
+The walker is new hardware, separate from the RTU. Adding it makes the RTU about
+73% bigger (about 2.4 mm² in total). If it shared the RTU's stack, memory
+reads, and node decoding, about 0.85 to 0.9 mm² of it would be new (about 65%).
