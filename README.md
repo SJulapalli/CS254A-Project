@@ -1,10 +1,10 @@
 # Robot Collision Detection on Vortex
 
-CS254A (Fall 2026) project. We reproduce the collision prediction idea from
-Shah et al., ISCA 2024, on the Vortex RISC-V GPU (v3.0.2), using real collision checks
-from a KUKA iiwa arm planned with BIT*.
+CS254A (Fall 2026) project. We reproduce the collision prediction idea and CSP ordering from
+Collision Prediction for Robotics Accelerators, ISCA 2024 and RTU collision checks from Liu et al., RoboGPU: Accelerating GPU Collision Detection. Tests are done on KUKA iiwa arm planned with BIT* planner (following 2024 paper) and on the Mpinet scenes (following 2026 paper). Also added a new split kernel (one warp per motion with a vote to stop when any thread detects a collision) and combine the good results from both papers (CSP and RTU).
 
-## KUKA collision data for Vortex
+
+## Generate KUKA collision data for Vortex
 
 
 ### 1. Install the planner's dependencies
@@ -54,20 +54,6 @@ axis-aligned boxes:
 [(half_size [hx, hy, hz], center [cx, cy, cz]), ...]
 ```
 
-To read them in Python, for example 2000 one:
-
-```python
-import pickle
-
-poses, labels = pickle.load(open("logfiles_BIT_link/link_info_2000.pkl", "rb"))
-obstacles = pickle.load(open("logfiles_BIT_link/obstacles_2000.pkl", "rb"))
-
-print(len(poses))       # number of questions
-print(poses[0][0])      # 7 joint angles of the first pose
-print(labels[0][0])     # 7 collision results (1 = free, 0 = collides)
-print(obstacles)        # [(half_size, center), ...]
-```
-
 ### 3. Convert the joint angles to boxes.
 
 From the top of the repo:
@@ -104,50 +90,73 @@ motions     8 bytes each         first pose, number of poses
 labels      1 byte each          PyBullet result per link box; 1 = collides
 ```
 
-### 4. Run collision checker on Vortex
+### 4. Voxelized Obstacles
 
-From vortex/build:
-
-
-```
-make -C tests/robotics/naive run-simx
-```
-
-This runs problem 2000 by default. To run another problem:
+To generate KUKA data with more obstacles, gen_data.py can cut every obstacle box into smaller voxels:
 
 ```
-make -C tests/robotics/naive run-simx OPTS="-f $PWD/../tests/robotics/test_data/data_2001.bin"
+python3 vortex/tests/robotics/gen_data.py --voxel 0.08
 ```
 
-The test runs one GPU thread per motion. Each thread checks its poses in order,
-link by link against every obstacle, and stops at the first hit.
+--voxel is the cube size in meters. Thus (--voxel 0.08) generates 8cm boxes, and will go in test_data_vox8 folder.
 
-It then checks the results two ways:
+## Generate MpiNet collision data for Vortex
 
-- GPU vs CPU: main.cpp runs the same check on the CPU. Every motion must
-  match exactly, or the test fails.
-- GPU vs PyBullet: if PyBullet's label says a motion collides but the boxes
-  say it is free, the test fails. The opposite case (boxes collide, PyBullet
-  free) is expected, since the boxes are larger than the real link meshes.
-  These are only counted and printed as a warning.
+### 1. Convert the scenes.
 
-The output ends with the cycle count and PASSED or FAILED:
+From the top of the repo:
 
 ```
-PERF: instrs=..., cycles=..., IPC=...
-PASSED!
+cd vortex/tests/robotics
+python3 robogpu_to_bin.py ../../../robogpu_artifact/code/workloads/collision_detection --random-len 4 28 --seed 0 --out test_data_mpinet_rand0
 ```
 
-### 5. Run collision checker on Vortex on all 200 tests
+This reads from RoboGPU repo's scene files and writes to test_data_mpinet_rand0/data_1.bin, data_2.bin, data_3.bin, one for each scene, where Cubby = 1, Dresser = 2, and Merged Cubby = 3, in the same format as the KUKA data. Seed is to fix randomness of cutting motions (random length chosen uniform between 4-28 poses each).
+
+
+
+
+
+## Run collision checker on Vortex
+
+### 1. Kernel:
+
+Each kernel is located in its own folder under vortex/tests/robotics:
+
+```
+naive             one thread per motion, sequential pose checking
+predict           naive + collision prediction
+csp               coarse-step (CSP) order
+csp_predict       CSP + collision prediction
+split             one warp per motion, warp vote stops at the first hit
+split_csp         split + CSP
+rt_unmod          RTU as is
+rt_mod            modified RTU (tree walk and box test in RTU)
+rt_mod_csp_split  rt_mod + CSP + split
+```
+
+### 2. Run:
 
 From vortex/tests/robotics:
 
 ```
-python3 run_all.py
+python3 run_all.py <kernel> [--data DIR] [--first N] [--last N] [--out FILE]
+
+```
+- `--data`: data folder (default test_data, the KUKA data)
+- `--first`, `--last`: problems (KUKA 2000 to 2199) or scenes (MπNet 1 to 3)
+- `--out`: where to save the results CSV
+
+
+Examples:
+
+```
+python3 run_all.py naive                                              # all 200 KUKA problems
+python3 run_all.py naive --first 2001 --last 2001                     # one KUKA problem
+python3 run_all.py rt_mod --data test_data_mpinet_rand0 --first 1 --last 3   # MπNet
 ```
 
-This runs the naive test (step 4) on every data_<id>.bin in test_data/,
-one after another, and prints one line per problem:
+It prints one line per problem:
 
 ```
 2189: PASSED  cycles=504833 cdq=413 misses=0 extras=12
@@ -158,5 +167,5 @@ one after another, and prints one line per problem:
 - misses: motions where PyBullet says collides but the boxes say free (must be 0)
 - extras: motions where the boxes say collides but PyBullet says free
 
-The same results are saved to vortex/tests/robotics/results/naive_simx.csv.
-All 200 problems take a few minutes in total.
+A problem passes when the GPU result matches the CPU result for every motion,
+and (KUKA only) no motion has a miss.
