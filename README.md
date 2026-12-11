@@ -4,6 +4,8 @@ CS254A (Fall 2026) project. We reproduce the collision prediction idea and CSP o
 Collision Prediction for Robotics Accelerators, ISCA 2024 and RTU collision checks from Liu et al., RoboGPU: Accelerating GPU Collision Detection. Tests are done on KUKA iiwa arm planned with BIT* planner (following 2024 paper) and on the Mpinet scenes (following 2026 paper). Also added a new split kernel (one warp per motion with a vote to stop when any thread detects a collision) and combine the good results from both papers (CSP and RTU).
 
 
+!!!IT IS RECOMMENDED TO DELETE OR MOVE EXISTING TEST DATA PRIOR TO RESULTS VALIDATION TO AVOID CONFUSION!!!
+
 ## Generate KUKA collision data for Vortex
 
 
